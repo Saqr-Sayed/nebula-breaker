@@ -10,7 +10,7 @@ rocket, power-ups, hunter, effects, and sound are all generated at runtime.
 
 ## العب الآن (دليل سريع بالعربية)
 
-- **على الهاتف:** افتح [الرابط](https://saqr-sayed.github.io/nebula-breaker/) ثم اضغط **START**. اسحب إصبعك في أي مكان على الشاشة لتحريك السفينة، والإطلاق تلقائي أثناء اللمس. استخدم زرّي الإيقاف المؤقت والصوت أعلى الشاشة. الوضع الأفقي يعطي مساحة لعب أكبر.
+- **على الهاتف:** افتح [الرابط](https://saqr-sayed.github.io/nebula-breaker/) ثم اضغط **START**. اسحب إصبعك في أي مكان على الشاشة لتحريك السفينة، والإطلاق تلقائي أثناء اللمس. استخدم زرّي الإيقاف المؤقت والصوت أعلى الشاشة. تلعب الشاشة كاملة في الوضعين العمودي والأفقي، والعمودي هو الأكثر راحة بيد واحدة.
 - **على الكمبيوتر:** `←` / `→` للحركة، `Space` للإطلاق، `P` أو `Esc` للإيقاف المؤقت، `M` للصوت، `Enter` للبدء وإعادة اللعب.
 - **المتعة:** الكويكبات الكبيرة والمتوسطة **تتفتت** إلى كويكبات أصغر (25 ← 50 ← 100 نقطة). كل تدمير يرفع **الكومبو** حتى مضاعف **×5** خلال 1.75 ثانية. اجمع الجوائز: **SHIELD** (درع يمتص ضربة واحدة)، **SPREAD** (٣ رصاصات)، **SLOW** (تباطؤ الكويكبات). تتناوب الموجات بين **HEAVY BELT** و**HUNTER** و**SWARM**، ولكل جولة رتبة وإحصاءات.
 
@@ -23,13 +23,19 @@ rocket, power-ups, hunter, effects, and sound are all generated at runtime.
 - **Stats, ranks, and achievements:** every run ends with destroyed targets, best combo,
   power-ups collected, run time, and a rank (CADET → PILOT → ACE → LEGEND), plus five local
   achievements.
-- **Playable on phones:** swipe-anywhere relative steering with automatic firing, 44 px touch
-  targets, safe-area support, a tall portrait screen for readable menus, and a full-bleed
-  short-landscape layout.
+- **Built for phones:** a full-bleed portrait arena that uses the whole screen (no letterbox
+  bands, no cabinet chrome), a dynamic logical world that keeps entities readable at phone
+  widths, swipe-anywhere relative steering with automatic firing, 44 px touch targets, safe-area
+  support, and a full-bleed short-landscape layout.
+- **Fast on phones:** no per-frame `shadowBlur` (cached glow sprites instead), a backing-store
+  DPR cap based on an approximate pixel budget, rendering paused while paused or hidden, cheap
+  CSS on touch devices (no animated atmosphere, blend modes, or backdrop blur), and cached HUD
+  writes. Tested at 60 fps in emulated Chromium on a phone viewport (previously ~1.5 fps).
 - **Desktop keyboard play preserved:** arrows, Space, P/Esc, M, Enter/Space start, Enter relaunch.
-- **Arcade-cabinet presentation:** marquee, bezel, screws, speaker grille, ambient bloom, CRT
-  scanlines, vignette, and subtle chromatic edge treatment.
-- **Internal 960×640 (3:2) canvas**, DPR-aware up to 2×, driven by a delta-clamped
+- **Arcade-cabinet presentation on desktop:** marquee, bezel, screws, speaker grille, ambient
+  bloom, CRT scanlines, vignette, and subtle chromatic edge treatment.
+- **Adaptive canvas:** 960×640 (3:2) on desktop and landscape; 600×~1300 (container-matched) in
+  portrait. DPR-aware up to 2× and capped by pixel budget, driven by a delta-clamped
   `requestAnimationFrame` loop.
 - **Procedural everything:** star layers, irregular asteroids, rocket thrust, angled bullets,
   power-up sigils, hunter ship, explosions, popups, shockwaves, and screen shake.
@@ -66,8 +72,8 @@ shield is active.
 | Sound button in the HUD or menu | Mute / unmute |
 
 On touch devices the menu shows DRAG / AUTO / HUD hints instead of keyboard legends, and the
-in-game footer reminds you that steering is drag-based. Rotate the phone for the widest
-playfield.
+in-game footer reminds you that steering is drag-based. Portrait fills the whole screen with a
+taller vertical arena; rotate the phone for the wider 3:2 layout.
 
 ## Scoring, combos, and power-ups
 
@@ -149,10 +155,10 @@ npm run check   # syntax check for game-core.js and game.js
 npm test        # unit tests for rules (no installs required, Node 22+)
 ```
 
-`tests/core.test.js` covers difficulty scaling and caps, scoring tiers, wave thresholds,
-combo multipliers, split radii, drag clamping, drop chance/weights/pity, power-up durations,
-slow scale, segment-vs-circle collision (vertical, diagonal, zero-length), rank bands, wave
-events, and hunter aiming.
+`tests/core.test.js` (13 tests) covers difficulty scaling and caps, scoring tiers, wave
+thresholds, combo multipliers, split radii, drag clamping, drop chance/weights/pity, power-up
+durations, slow scale, segment-vs-circle collision (vertical, diagonal, zero-length), rank
+bands, wave events, hunter aiming, and arena sizing for desktop vs portrait phones.
 
 GitHub Actions runs both commands on every push to `main` and on pull requests.
 
@@ -161,10 +167,11 @@ GitHub Actions runs both commands on every push to `main` and on pull requests.
 | File | Purpose |
 | --- | --- |
 | `index.html` | Cabinet markup, canvas, HUD, overlays, inline SVG icons |
-| `styles.css` | Cabinet, CRT, typography, overlays, responsive/touch styling |
+| `styles.css` | Cabinet, CRT, typography, overlays, full-bleed portrait and touch styling |
 | `game-core.js` | Pure rules shared by the game and unit tests (UMD, no dependencies) |
 | `game.js` | Game loop, entities, collisions, input (keyboard + pointer), audio, persistence |
 | `tests/core.test.js` | Node test suite for the pure rules |
+| `PRODUCT.md` | Product context, design principles, and performance constraints |
 | `package.json` | `check` and `test` scripts (no dependencies) |
 | `.github/workflows/ci.yml` | CI: syntax check and unit tests on Node 22 |
 | `.qa/` | Curated browser verification screenshots |
@@ -178,7 +185,7 @@ to `main` and Pages serves the updated files.
 
 ## Browser QA
 
-The v2 build was exercised in Chromium with Playwright (desktop and touch-emulated mobile
+The v3 build was exercised in Chromium with Playwright (desktop and touch-emulated mobile
 contexts) at: 1440×900, 1024×640, 768×1024, 390×844, 360×640, 320×568, 430×932, 844×390,
 932×430, and 667×375.
 
@@ -187,13 +194,19 @@ Verified:
 - 0 console errors, 0 page errors, 0 failed network requests on the published build.
 - Desktop: start, move + fire + scoring, pause via `P`, resume via `Esc`, mute via `M`
   (persisted), game over, stats/rank display, reload persistence, `Enter` to start/relaunch.
-- Mobile portrait: tap to start, relative drag steering (left and right), auto-fire scoring,
-  pause/resume via the HUD, game over, restart, and no page scroll or zoom during play.
-- Mobile landscape: full-height 3:2 playfield, touch steering, HUD targets ≥ 44 px, game over
-  panel and PLAY AGAIN button fully visible.
+- Mobile portrait: full-viewport arena (canvas 390×844 CSS px, backing 780×1687), tap to start,
+  relative drag steering (left and right), auto-fire scoring, pause/resume via the HUD, game
+  over, restart, and no page scroll or zoom during play.
+- Mobile landscape: full-height 3:2 playfield, touch steering, HUD targets ≥ 44 px, high-score
+  readout hidden to keep the HUD uncluttered, game over panel and PLAY AGAIN button fully visible.
 - All tested viewports: no horizontal or vertical overflow; touch targets ≥ 44 px on coarse
   pointers; menu and game-over panels fit inside the screen without clipping.
-- DPR 3: canvas backing store caps at 2× (1920×1280).
+- DPR 3: canvas backing store is capped by pixel budget (1008×2182 on 390×844, 1920×1280 on
+  desktop at 2×).
+- Performance (headless Chromium, software raster, phone viewport 390×844 DPR 3): 60 fps during
+  play after the optimization (average frame 16.7 ms, 0 frames over 33 ms in 3 s), measured
+  against ~1.5 fps before removing per-frame `shadowBlur` and heavy CSS layers. This is emulation,
+  not a physical handset.
 - Legacy `asteroidX.*` high score and mute preferences are read on first load; new values are
   written to `nebulaBreaker.*` keys without clearing old data.
 - `file://` with networking disabled and reduced-motion emulation: loads, starts, CRT roll and

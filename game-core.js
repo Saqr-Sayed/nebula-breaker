@@ -10,6 +10,9 @@
 
   const WIDTH = 960;
   const HEIGHT = 640;
+  const PORTRAIT_WIDTH = 600;
+  const PORTRAIT_MIN_HEIGHT = 800;
+  const PORTRAIT_MAX_HEIGHT = 1800;
   const SHIP_MARGIN = 31;
   const WAVE_STEP = 1500;
   const WAVE_MAX = 12;
@@ -30,6 +33,18 @@
 
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
+  }
+
+  function arenaForViewport(rectWidth, rectHeight, isPortrait) {
+    if (!isPortrait || !(rectWidth > 0) || !(rectHeight > 0)) {
+      return { width: WIDTH, height: HEIGHT };
+    }
+    const height = clamp(
+      Math.round(PORTRAIT_WIDTH * (rectHeight / rectWidth)),
+      PORTRAIT_MIN_HEIGHT,
+      PORTRAIT_MAX_HEIGHT
+    );
+    return { width: PORTRAIT_WIDTH, height };
   }
 
   function difficulty(wave) {
@@ -131,6 +146,9 @@
   return Object.freeze({
     WIDTH,
     HEIGHT,
+    PORTRAIT_WIDTH,
+    PORTRAIT_MIN_HEIGHT,
+    PORTRAIT_MAX_HEIGHT,
     SHIP_MARGIN,
     WAVE_STEP,
     WAVE_MAX,
@@ -149,6 +167,7 @@
     HUNTER_POINTS,
     HUNTER_SHOT_SPEED,
     clamp,
+    arenaForViewport,
     difficulty,
     pointsForRadius,
     tierForRadius,

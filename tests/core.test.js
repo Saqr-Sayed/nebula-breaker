@@ -156,6 +156,15 @@ test("waveEvent cycles normal, heavy, hunter, and swarm", () => {
   });
 });
 
+test("arenaForViewport keeps desktop 3:2 and fills portrait phones without letterboxing", () => {
+  assert.deepEqual(Core.arenaForViewport(996, 664, false), { width: 960, height: 640 });
+  assert.deepEqual(Core.arenaForViewport(0, 0, true), { width: 960, height: 640 });
+  assert.deepEqual(Core.arenaForViewport(390, 844, true), { width: 600, height: 1298 });
+  assert.deepEqual(Core.arenaForViewport(360, 640, true), { width: 600, height: 1067 });
+  assert.deepEqual(Core.arenaForViewport(300, 1200, true), { width: 600, height: 1800 });
+  assert.deepEqual(Core.arenaForViewport(600, 600, true), { width: 600, height: 800 });
+});
+
 test("hunterAim points from the hunter at the ship at fixed speed", () => {
   const straight = Core.hunterAim(100, 100, 100, 0);
   assert.ok(Math.abs(straight.vx) < 1e-9);
