@@ -1,0 +1,11 @@
+{
+  "name": "nebula-breaker",
+  "version": "2.0.0",
+  "private": true,
+  "description": "NEBULA BREAKER — a neon vector arcade shooter built with vanilla HTML, CSS, and Canvas 2D",
+  "scripts": {
+    "check": "node --check game-core.js && node --check game.js",
+    "test": "node --test"
+  },
+  "license": "MIT"
+}
