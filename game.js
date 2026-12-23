@@ -5,8 +5,9 @@
      Constants and DOM
      ======================================================= */
 
-  const WIDTH = 960;
-  const HEIGHT = 640;
+  const Core = window.AsteroidXCore;
+  const WIDTH = Core.WIDTH;
+  const HEIGHT = Core.HEIGHT;
   const TAU = Math.PI * 2;
   const STATES = Object.freeze({
     MENU: "menu",
@@ -16,6 +17,11 @@
   });
 
   const STORAGE = Object.freeze({
+    high: "nebulaBreaker.highScore.v1",
+    muted: "nebulaBreaker.muted.v1",
+    achievements: "nebulaBreaker.achievements.v1",
+  });
+  const LEGACY_STORAGE = Object.freeze({
     high: "asteroidX.highScore.v1",
     muted: "asteroidX.muted.v1",
   });
@@ -25,10 +31,24 @@
   const SHIP_HIT_RADIUS = 15;
   const BULLET_SPEED = 880;
   const FIRE_COOLDOWN = 0.16;
-  const WAVE_STEP = 500;
   const MAX_DPR = 2;
   const MAX_PARTICLES = 560;
   const MAX_POPUPS = 24;
+  const TOUCH_GAIN = 1.3;
+  const SPREAD_OFFSETS = [-Core.SPREAD_ANGLE, 0, Core.SPREAD_ANGLE];
+  const BUFF_TYPES = ["shield", "spread", "slow"];
+  const DROP_INFO = Object.freeze({
+    shield: { label: "SHIELD", color: "#52f7ff", glyph: "S" },
+    spread: { label: "SPREAD", color: "#ffc857", glyph: "W" },
+    slow: { label: "SLOW", color: "#c58bff", glyph: "T" },
+  });
+  const ACHIEVEMENTS = Object.freeze([
+    { id: "first_blood", title: "FIRST BLOOD" },
+    { id: "combo_ace", title: "COMBO ACE" },
+    { id: "wave_five", title: "DEEP BELT" },
+    { id: "shield_save", title: "SHIELD SAVE" },
+    { id: "high_roller", title: "HIGH ROLLER" },
+  ]);
 
   const canvas = document.getElementById("game-canvas");
   const ctx = canvas.getContext("2d", { alpha: false });
@@ -58,8 +78,19 @@
   const waveTitle = waveBanner.querySelector("[data-wave-title]");
   const waveSub = waveBanner.querySelector("[data-wave-sub]");
   const liveRegion = document.getElementById("sr-live");
+  const comboChip = document.getElementById("combo-chip");
+  const comboValue = document.getElementById("combo-value");
+  const comboFill = document.getElementById("combo-fill");
+  const buffChips = Array.from(document.querySelectorAll("[data-buff]"));
+  const achievementToast = document.getElementById("achievement-toast");
+  const finalDestroyed = document.getElementById("final-destroyed");
+  const finalCombo = document.getElementById("final-combo");
+  const finalPickups = document.getElementById("final-pickups");
+  const finalTime = document.getElementById("final-time");
+  const finalRank = document.getElementById("final-rank");
   const soundToggles = Array.from(document.querySelectorAll("[data-sound-toggle]"));
   const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const coarseQuery = window.matchMedia("(pointer: coarse)");
 
   let reducedMotion = motionQuery.matches;
 
@@ -70,6 +101,11 @@
     "NO CLEAR FLIGHT PATH",
     "HOLD YOUR LINE",
   ];
+  const EVENT_SUBS = {
+    heavy: "HEAVY BELT INBOUND",
+    hunter: "HUNTER ON APPROACH",
+    swarm: "SWARM INBOUND",
+  };
 
   /* =======================================================
      Preferences
@@ -91,13 +127,27 @@
     }
   }
 
+  function readLegacyOrCurrent(key, legacyKey) {
+    const current = readStored(key);
+    return current !== null ? current : readStored(legacyKey);
+  }
+
   function readHighScore() {
-    const parsed = Number.parseInt(readStored(STORAGE.high), 10);
+    const parsed = Number.parseInt(readLegacyOrCurrent(STORAGE.high, LEGACY_STORAGE.high), 10);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   }
 
   function readMuted() {
-    return readStored(STORAGE.muted) === "1";
+    return readLegacyOrCurrent(STORAGE.muted, LEGACY_STORAGE.muted) === "1";
+  }
+
+  function readAchievements() {
+    try {
+      const parsed = JSON.parse(readStored(STORAGE.achievements) || "[]");
+      return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string") : []);
+    } catch {
+      return new Set();
+    }
   }
 
   const game = {
@@ -116,9 +166,27 @@
     flashX: WIDTH / 2,
     flashY: HEIGHT / 2,
     time: 0,
+    combo: 0,
+    comboTimer: 0,
+    lastMult: 1,
+    killsSinceDrop: 0,
+    buffs: { shield: 0, spread: 0, slow: 0 },
+    stats: { destroyed: 0, maxCombo: 0, pickups: 0, time: 0 },
   };
 
-  const input = { left: false, right: false, fire: false };
+  const unlockedAchievements = readAchievements();
+  const achievementQueue = [];
+  let achievementTimeout = 0;
+
+  const input = { left: false, right: false, fire: false, pointerFire: false };
+
+  const pointer = {
+    active: false,
+    id: null,
+    startX: 0,
+    startShipX: WIDTH / 2,
+    targetX: WIDTH / 2,
+  };
 
   const ship = {
     x: WIDTH / 2,
@@ -126,6 +194,7 @@
     vx: 0,
     angle: 0,
     dead: false,
+    invuln: 0,
   };
 
   const bullets = [];
@@ -133,6 +202,9 @@
   const particles = [];
   const shockwaves = [];
   const popups = [];
+  const drops = [];
+  const hunters = [];
+  const hunterShots = [];
 
   const ambient = {
     time: 0,
@@ -283,7 +355,40 @@
       tone({ freq: 1720, endFreq: 1720, duration: 0.025, type: "sine", volume: 0.012, when: 0.012 });
     }
 
-    return { ensure, setMuted, shoot, explode, wave, gameOver, ui };
+    function combo(level) {
+      const base = 520 + level * 150;
+      tone({ freq: base, endFreq: base * 1.25, duration: 0.07, type: "square", volume: 0.018 });
+      tone({ freq: base * 1.5, endFreq: base * 1.9, duration: 0.09, type: "triangle", volume: 0.024, when: 0.045 });
+    }
+
+    function pickup(type) {
+      const roots = { shield: 523, spread: 659, slow: 415 };
+      const root = roots[type] || 523;
+      tone({ freq: root, endFreq: root, duration: 0.09, type: "triangle", volume: 0.035 });
+      tone({ freq: root * 1.25, endFreq: root * 1.25, duration: 0.09, type: "triangle", volume: 0.035, when: 0.07 });
+      tone({ freq: root * 1.5, endFreq: root * 2, duration: 0.14, type: "triangle", volume: 0.035, when: 0.14 });
+    }
+
+    function shieldBreak() {
+      noise({ duration: 0.32, volume: 0.12, cutoffStart: 3400, cutoffEnd: 220 });
+      tone({ freq: 760, endFreq: 140, duration: 0.28, type: "sawtooth", volume: 0.04 });
+    }
+
+    function enemyShoot() {
+      tone({ freq: 320, endFreq: 150, duration: 0.12, type: "square", volume: 0.016 });
+    }
+
+    function hit() {
+      tone({ freq: 980, endFreq: 640, duration: 0.05, type: "square", volume: 0.016 });
+    }
+
+    function achievement() {
+      tone({ freq: 659, endFreq: 659, duration: 0.09, type: "triangle", volume: 0.03 });
+      tone({ freq: 880, endFreq: 880, duration: 0.09, type: "triangle", volume: 0.03, when: 0.08 });
+      tone({ freq: 1319, endFreq: 1319, duration: 0.2, type: "triangle", volume: 0.032, when: 0.16 });
+    }
+
+    return { ensure, setMuted, shoot, explode, wave, gameOver, ui, combo, pickup, shieldBreak, enemyShoot, hit, achievement };
   })();
 
   Sound.setMuted(game.muted);
@@ -309,23 +414,45 @@
     return Boolean(target && target.closest("button, a, input, select, textarea"));
   }
 
-  function activeWaves() {
-    return Math.min(12, game.wave);
+  function isGameSurface(target) {
+    return !isInteractiveTarget(target) && !(target && target.closest(".hud, .overlay"));
   }
 
   function difficulty() {
-    const stage = activeWaves();
-    return {
-      speed: 54 + (stage - 1) * 11,
-      interval: Math.max(0.38, 1.05 - (stage - 1) * 0.07),
-      cap: Math.min(18, 7 + stage * 2),
-    };
+    return Core.difficulty(game.wave);
   }
 
-  function pointsForRadius(radius) {
-    if (radius <= 26) return 100;
-    if (radius <= 38) return 50;
-    return 25;
+  function formatTime(seconds) {
+    const total = Math.max(0, Math.floor(seconds));
+    const minutes = Math.floor(total / 60);
+    const rest = total % 60;
+    return `${minutes}:${String(rest).padStart(2, "0")}`;
+  }
+
+  function showNextAchievement() {
+    const next = achievementQueue.shift();
+    if (!next) return;
+    achievementToast.textContent = `ACHIEVEMENT // ${next}`;
+    achievementToast.hidden = false;
+    achievementToast.style.animation = "none";
+    void achievementToast.offsetWidth;
+    achievementToast.style.animation = "";
+    window.clearTimeout(achievementTimeout);
+    achievementTimeout = window.setTimeout(() => {
+      achievementToast.hidden = true;
+      showNextAchievement();
+    }, 2400);
+  }
+
+  function unlockAchievement(id) {
+    const entry = ACHIEVEMENTS.find((item) => item.id === id);
+    if (!entry || unlockedAchievements.has(id)) return;
+    unlockedAchievements.add(id);
+    writeStored(STORAGE.achievements, JSON.stringify(Array.from(unlockedAchievements)));
+    achievementQueue.push(entry.title);
+    if (achievementToast.hidden) showNextAchievement();
+    Sound.achievement();
+    announce(`Achievement unlocked: ${entry.title}.`);
   }
 
   function createRockGeometry(radius, detailed = true) {
@@ -656,7 +783,11 @@
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
     for (const bullet of bullets) {
-      const trail = ctx.createLinearGradient(bullet.x, bullet.y - 18, bullet.x, bullet.y + 7);
+      const angle = Math.atan2(bullet.vy, bullet.vx) + Math.PI / 2;
+      ctx.save();
+      ctx.translate(bullet.x, bullet.y);
+      ctx.rotate(angle);
+      const trail = ctx.createLinearGradient(0, -18, 0, 7);
       trail.addColorStop(0, "rgba(82, 247, 255, 0)");
       trail.addColorStop(0.42, "rgba(82, 247, 255, 0.55)");
       trail.addColorStop(0.82, "rgba(235, 255, 255, 0.98)");
@@ -665,16 +796,144 @@
       ctx.lineWidth = 2;
       ctx.lineCap = "round";
       ctx.beginPath();
-      ctx.moveTo(bullet.x, bullet.y - 18);
-      ctx.lineTo(bullet.x, bullet.y + 7);
+      ctx.moveTo(0, -18);
+      ctx.lineTo(0, 7);
       ctx.stroke();
 
       ctx.shadowColor = "rgba(82, 247, 255, 0.9)";
       ctx.shadowBlur = 12;
       ctx.fillStyle = "#f3ffff";
       ctx.beginPath();
-      ctx.ellipse(bullet.x, bullet.y - 2, 1.9, 5.4, 0, 0, TAU);
+      ctx.ellipse(0, -2, 1.9, 5.4, 0, 0, TAU);
       ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawDrops() {
+    for (const drop of drops) {
+      const info = DROP_INFO[drop.type];
+      const bob = Math.sin(drop.age * 5 + drop.spin) * 2;
+      const radius = 17;
+      ctx.save();
+      ctx.translate(drop.x, drop.y + bob);
+      ctx.globalCompositeOperation = "lighter";
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, radius * 2.4);
+      glow.addColorStop(0, "rgba(255, 255, 255, 0.22)");
+      glow.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 2.4, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(drop.x, drop.y + bob);
+      ctx.rotate(drop.spin);
+      ctx.beginPath();
+      for (let i = 0; i < 6; i += 1) {
+        const angle = (i / 6) * TAU + Math.PI / 6;
+        const px = Math.cos(angle) * radius;
+        const py = Math.sin(angle) * radius;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(3, 12, 16, 0.9)";
+      ctx.fill();
+      ctx.strokeStyle = info.color;
+      ctx.lineWidth = 2;
+      ctx.shadowColor = info.color;
+      ctx.shadowBlur = 12;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.rotate(-drop.spin);
+      ctx.fillStyle = "#f4ffff";
+      ctx.font = '10px "Press Start 2P", "Lucida Console", monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(info.glyph, 0, 1);
+      ctx.restore();
+    }
+  }
+
+  function drawHunter(hunter) {
+    ctx.save();
+    ctx.translate(hunter.x, hunter.y);
+    ctx.rotate(hunter.angle);
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 46);
+    glow.addColorStop(0, "rgba(255, 45, 141, 0.35)");
+    glow.addColorStop(1, "rgba(255, 45, 141, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 46, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = "#1a0a14";
+    ctx.strokeStyle = "rgba(255, 106, 170, 0.92)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, 24);
+    ctx.lineTo(-22, -8);
+    ctx.lineTo(-10, -4);
+    ctx.lineTo(-13, -18);
+    ctx.lineTo(0, -8);
+    ctx.lineTo(13, -18);
+    ctx.lineTo(10, -4);
+    ctx.lineTo(22, -8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    const core = ctx.createRadialGradient(0, 2, 1, 0, 2, 10);
+    core.addColorStop(0, "#fff3fa");
+    core.addColorStop(0.45, "#ff4fa3");
+    core.addColorStop(1, "#5a0c30");
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(0, 2, 7, 0, TAU);
+    ctx.fill();
+
+    for (let i = 0; i < hunter.maxHp; i += 1) {
+      ctx.fillStyle = i < hunter.hp ? "#ffc857" : "rgba(255, 200, 87, 0.18)";
+      ctx.fillRect(-12 + i * 9, 34, 6, 2.4);
+    }
+    ctx.restore();
+  }
+
+  function drawHunters() {
+    for (const hunter of hunters) drawHunter(hunter);
+  }
+
+  function drawHunterShots() {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (const shot of hunterShots) {
+      const angle = Math.atan2(shot.vy, shot.vx) + Math.PI / 2;
+      ctx.save();
+      ctx.translate(shot.x, shot.y);
+      ctx.rotate(angle);
+      const trail = ctx.createLinearGradient(0, -14, 0, 6);
+      trail.addColorStop(0, "rgba(255, 45, 141, 0)");
+      trail.addColorStop(1, "rgba(255, 120, 190, 0.95)");
+      ctx.strokeStyle = trail;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(0, -14);
+      ctx.lineTo(0, 4);
+      ctx.stroke();
+      ctx.shadowColor = "rgba(255, 45, 141, 0.95)";
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = "#fff1f8";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 3.2, 5.4, 0, 0, TAU);
+      ctx.fill();
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -685,8 +944,31 @@
     const flicker = 0.84 + Math.sin(game.time * 44) * 0.1 + Math.sin(game.time * 73 + 1.4) * 0.06;
     const flameLength = 16 + moving * 8 + flicker * 5;
 
+    const blink = ship.invuln > 0 && Math.floor(game.time * 20) % 2 === 0;
     ctx.save();
     ctx.translate(ship.x, ship.y);
+    if (game.buffs.shield > 0) {
+      const pulse = 0.72 + Math.sin(game.time * 5.5) * 0.16;
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.strokeStyle = `rgba(82, 247, 255, ${0.62 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.shadowColor = "rgba(82, 247, 255, 0.85)";
+      ctx.shadowBlur = 14;
+      ctx.setLineDash([12, 7]);
+      ctx.lineDashOffset = -game.time * 34;
+      ctx.beginPath();
+      ctx.arc(0, 0, 43, 0, TAU);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.14 * pulse;
+      ctx.fillStyle = "#52f7ff";
+      ctx.beginPath();
+      ctx.arc(0, 0, 43, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+    if (blink) ctx.globalAlpha = 0.42;
     ctx.rotate(ship.angle);
 
     ctx.save();
@@ -904,38 +1186,303 @@
     }
   }
 
-  function destroyAsteroid(asteroid) {
-    const points = pointsForRadius(asteroid.radius);
+  function registerComboKill(basePoints, x, y) {
+    game.combo += 1;
+    game.comboTimer = Core.COMBO_WINDOW;
+    const mult = Core.comboMultiplier(game.combo);
+    const points = basePoints * mult;
     game.score += points;
+    game.stats.destroyed += 1;
+    if (game.combo > game.stats.maxCombo) game.stats.maxCombo = game.combo;
     if (game.score > game.highScore) {
       game.highScore = game.score;
       writeStored(STORAGE.high, game.highScore);
     }
-    addPopup(asteroid.x, asteroid.y - asteroid.radius * 0.3, `+${points}`);
+    const color = mult >= 4 ? "#ff7ad1" : mult >= 3 ? "#ffc857" : mult >= 2 ? "#ffe08a" : "#8ff7ff";
+    addPopup(x, y, `+${points}`, color);
+    if (mult > game.lastMult) {
+      Sound.combo(mult);
+      game.lastMult = mult;
+    }
+    if (game.stats.destroyed >= 1) unlockAchievement("first_blood");
+    if (mult >= 3) unlockAchievement("combo_ace");
+    if (game.score >= 5000) unlockAchievement("high_roller");
+    updateHud();
+    return points;
+  }
+
+  function checkWaveAdvance() {
+    const nextWave = Core.waveForScore(game.score);
+    if (nextWave > game.wave) {
+      game.wave = nextWave;
+      updateHud();
+      showWaveBanner(game.wave);
+      Sound.wave();
+      triggerWaveEvent(game.wave);
+      if (game.wave >= 5) unlockAchievement("wave_five");
+    }
+  }
+
+  function triggerWaveEvent(waveNumber) {
+    const eventName = Core.waveEvent(waveNumber);
+    if (eventName === "heavy") {
+      for (let i = 0; i < 2; i += 1) {
+        if (asteroids.length >= Core.MAX_ASTEROIDS) break;
+        asteroids.push(spawnAsteroid(rand(120, WIDTH - 120), -rand(40, 90), rand(40, 48)));
+      }
+    } else if (eventName === "swarm") {
+      for (let i = 0; i < 5; i += 1) {
+        if (asteroids.length >= Core.MAX_ASTEROIDS) break;
+        asteroids.push(
+          spawnAsteroid(WIDTH * (0.12 + i * 0.19) + rand(-18, 18), -rand(30, 140), rand(18, 24))
+        );
+      }
+    } else if (eventName === "hunter") {
+      spawnHunter();
+    }
+  }
+
+  function spawnSplitChildren(asteroid) {
+    const radii = Core.splitRadii(asteroid.radius);
+    if (!radii.length) return;
+    for (let i = 0; i < radii.length; i += 1) {
+      if (asteroids.length >= Core.MAX_ASTEROIDS) break;
+      const radius = radii[i];
+      const side = i === 0 ? -1 : 1;
+      const child = makeRock(
+        clamp(asteroid.x + side * radius * 0.35, radius + 6, WIDTH - radius - 6),
+        asteroid.y + rand(-radius * 0.2, radius * 0.2),
+        radius,
+        {
+          vx: asteroid.vx + side * rand(35, 75),
+          vy: Math.max(42, asteroid.vy * rand(0.9, 1.15)),
+          spin: rand(-1.25, 1.25),
+        }
+      );
+      child.hitRadius = Math.max(9, radius * 0.88);
+      asteroids.push(child);
+    }
+  }
+
+  function maybeDrop(x, y) {
+    if (drops.length >= 3) return;
+    const type = Core.rollDrop(game.killsSinceDrop);
+    if (!type) {
+      game.killsSinceDrop += 1;
+      return;
+    }
+    game.killsSinceDrop = 0;
+    drops.push({
+      x: clamp(x, 40, WIDTH - 40),
+      y: clamp(y, 30, HEIGHT - 160),
+      vx: rand(-18, 18),
+      vy: 95,
+      type,
+      age: 0,
+      spin: rand(-1.2, 1.2),
+    });
+  }
+
+  function collectDrop(drop) {
+    const info = DROP_INFO[drop.type];
+    game.buffs[drop.type] = Core.POWER_DURATION[drop.type];
+    game.stats.pickups += 1;
+    addPopup(drop.x, drop.y - 26, info.label, info.color);
+    addShockwave(drop.x, drop.y, 64, info.color, 1.6);
+    Sound.pickup(drop.type);
+    announce(`${info.label} power-up collected.`);
+    updateHud();
+  }
+
+  function updateDrops(dt) {
+    for (let i = drops.length - 1; i >= 0; i -= 1) {
+      const drop = drops[i];
+      drop.age += dt;
+      drop.spin += dt * 1.3;
+      drop.x += drop.vx * dt;
+      drop.y += drop.vy * dt;
+      const pad = 34;
+      if (drop.x < pad) {
+        drop.x = pad;
+        drop.vx = Math.abs(drop.vx);
+      } else if (drop.x > WIDTH - pad) {
+        drop.x = WIDTH - pad;
+        drop.vx = -Math.abs(drop.vx);
+      }
+      if (!ship.dead) {
+        const dx = ship.x - drop.x;
+        const dy = ship.y - drop.y;
+        if (dx * dx + dy * dy <= Core.PICKUP_RADIUS * Core.PICKUP_RADIUS) {
+          collectDrop(drop);
+          drops.splice(i, 1);
+          continue;
+        }
+      }
+      if (drop.y - 44 > HEIGHT) drops.splice(i, 1);
+    }
+  }
+
+  function updateBuffsAndTimers(dt) {
+    game.stats.time += dt;
+    if (game.comboTimer > 0) {
+      game.comboTimer -= dt;
+      if (game.comboTimer <= 0) {
+        game.comboTimer = 0;
+        game.combo = 0;
+        game.lastMult = 1;
+      }
+    }
+    if (ship.invuln > 0) ship.invuln = Math.max(0, ship.invuln - dt);
+    for (const type of BUFF_TYPES) {
+      if (game.buffs[type] > 0) game.buffs[type] = Math.max(0, game.buffs[type] - dt);
+    }
+  }
+
+  function absorbWithShield(impactX, impactY) {
+    game.buffs.shield = 0;
+    ship.invuln = Core.SHIP_INVULN;
+    game.flash = Math.max(game.flash, 0.24);
+    game.flashX = ship.x;
+    game.flashY = ship.y;
+    addShockwave(ship.x, ship.y, 130, "#52f7ff", 2.2);
+    addPopup(impactX, impactY, "SHIELD", "#52f7ff");
+    explodeAt(impactX, impactY, 26, {
+      ringColor: "#52f7ff",
+      ringSize: 72,
+      shake: 7,
+      palette: ["#eaffff", "#52f7ff", "#8ff7ff"],
+    });
+    Sound.shieldBreak();
+    unlockAchievement("shield_save");
+    announce("Shield absorbed the impact.");
+    updateHud();
+  }
+
+  function spawnHunter() {
+    if (hunters.length > 0) return;
+    hunters.push({
+      x: rand(110, WIDTH - 110),
+      y: -44,
+      vx: Math.random() < 0.5 ? -rand(55, 82) : rand(55, 82),
+      vy: 64,
+      hp: Core.HUNTER_HP,
+      maxHp: Core.HUNTER_HP,
+      radius: 24,
+      fireTimer: 1.5,
+      age: 0,
+      phase: rand(0, TAU),
+      angle: 0,
+    });
+    announce("Hunter entering the belt.");
+  }
+
+  function updateHunters(dt) {
+    for (let i = hunters.length - 1; i >= 0; i -= 1) {
+      const hunter = hunters[i];
+      hunter.age += dt;
+      if (hunter.y < 124) {
+        hunter.y += hunter.vy * dt;
+        hunter.x += hunter.vx * dt * 0.5;
+      } else {
+        hunter.y += 14 * dt;
+        hunter.x += hunter.vx * dt;
+      }
+      const pad = 54;
+      if (hunter.x < pad) {
+        hunter.x = pad;
+        hunter.vx = Math.abs(hunter.vx);
+      } else if (hunter.x > WIDTH - pad) {
+        hunter.x = WIDTH - pad;
+        hunter.vx = -Math.abs(hunter.vx);
+      }
+      hunter.angle = clamp(hunter.vx / 80, -1.4, 1.4) * 0.13 + Math.sin(hunter.age * 2.6 + hunter.phase) * 0.04;
+      if (hunter.y > HEIGHT + 54) {
+        hunters.splice(i, 1);
+        continue;
+      }
+      if (hunter.y > 118 && !ship.dead) {
+        hunter.fireTimer -= dt;
+        if (hunter.fireTimer <= 0) {
+          hunter.fireTimer = 2.0;
+          const aim = Core.hunterAim(ship.x, ship.y, hunter.x, hunter.y + 18, Core.HUNTER_SHOT_SPEED);
+          hunterShots.push({
+            x: hunter.x,
+            y: hunter.y + 18,
+            prevX: hunter.x,
+            prevY: hunter.y + 18,
+            vx: aim.vx,
+            vy: aim.vy,
+          });
+          Sound.enemyShoot();
+        }
+      }
+    }
+  }
+
+  function updateHunterShots(dt) {
+    for (let i = hunterShots.length - 1; i >= 0; i -= 1) {
+      const shot = hunterShots[i];
+      shot.prevX = shot.x;
+      shot.prevY = shot.y;
+      shot.x += shot.vx * dt;
+      shot.y += shot.vy * dt;
+      if (shot.x < -30 || shot.x > WIDTH + 30 || shot.y < -30 || shot.y > HEIGHT + 30) {
+        hunterShots.splice(i, 1);
+      }
+    }
+  }
+
+  function damageHunter(index) {
+    const hunter = hunters[index];
+    hunter.hp -= 1;
+    addShockwave(hunter.x, hunter.y, 44, "#ff2d8d", 1.5);
+    if (hunter.hp > 0) {
+      Sound.hit();
+      addPopup(hunter.x, hunter.y - 26, `${hunter.hp}`, "#ff7ad1");
+      return;
+    }
+    hunters.splice(index, 1);
+    registerComboKill(Core.HUNTER_POINTS, hunter.x, hunter.y - 18);
+    explodeAt(hunter.x, hunter.y, 40, {
+      ringColor: "#ff2d8d",
+      ringSize: 120,
+      count: 36,
+      speed: 220,
+      palette: ["#fff1f8", "#ff2d8d", "#ffc857", "#52f7ff"],
+    });
+    maybeDrop(hunter.x, hunter.y);
+    Sound.explode(0.95);
+    checkWaveAdvance();
+  }
+
+  function destroyAsteroid(asteroid) {
+    const base = Core.pointsForRadius(asteroid.radius);
     explodeAt(asteroid.x, asteroid.y, asteroid.radius, {
       ringColor: "#52f7ff",
       shake: 3.8 + asteroid.radius * 0.08,
       ringSize: asteroid.radius * 3.1,
     });
     Sound.explode(asteroid.radius / 44);
-    updateHud();
-
-    const nextWave = 1 + Math.floor(game.score / WAVE_STEP);
-    if (nextWave > game.wave) {
-      game.wave = nextWave;
-      updateHud();
-      showWaveBanner(game.wave);
-      Sound.wave();
-    }
+    registerComboKill(base, asteroid.x, asteroid.y - asteroid.radius * 0.3);
+    spawnSplitChildren(asteroid);
+    maybeDrop(asteroid.x, asteroid.y);
+    checkWaveAdvance();
   }
 
   function killShip() {
     if (ship.dead) return;
     ship.dead = true;
-    input.left = false;
-    input.right = false;
-    input.fire = false;
+    releaseInput();
     bullets.length = 0;
+    drops.length = 0;
+    hunterShots.length = 0;
+    game.buffs.shield = 0;
+    game.buffs.spread = 0;
+    game.buffs.slow = 0;
+    game.combo = 0;
+    game.comboTimer = 0;
+    game.lastMult = 1;
+    ship.invuln = 0;
     game.deathTimer = 1.2;
     game.flash = 0.52;
     game.flashX = ship.x;
@@ -1109,6 +1656,26 @@
     menuHigh.textContent = padScore(game.highScore);
   }
 
+  function updateHudLive() {
+    const mult = Core.comboMultiplier(game.combo);
+    if (mult >= 2 && game.comboTimer > 0) {
+      comboChip.hidden = false;
+      comboValue.textContent = `×${mult}`;
+      comboFill.style.transform = `scaleX(${clamp(game.comboTimer / Core.COMBO_WINDOW, 0, 1)})`;
+    } else if (!comboChip.hidden) {
+      comboChip.hidden = true;
+    }
+    for (const chip of buffChips) {
+      const remaining = game.buffs[chip.dataset.buff] || 0;
+      const active = remaining > 0;
+      if (chip.hidden === active) chip.hidden = !active;
+      if (active) {
+        const timeEl = chip.querySelector("[data-buff-time]");
+        if (timeEl) timeEl.textContent = remaining.toFixed(1);
+      }
+    }
+  }
+
   function hideWaveBanner() {
     window.clearTimeout(waveTimeout);
     waveBanner.hidden = true;
@@ -1116,9 +1683,10 @@
 
   function showWaveBanner(waveNumber) {
     window.clearTimeout(waveTimeout);
-    waveKicker.textContent = waveNumber === 1 ? "FLIGHT DECK" : "INCOMING";
+    const eventName = Core.waveEvent(waveNumber);
+    waveKicker.textContent = waveNumber === 1 ? "FLIGHT DECK" : eventName === "hunter" ? "WARNING" : "INCOMING";
     waveTitle.textContent = `WAVE ${padWave(waveNumber)}`;
-    waveSub.textContent = WAVE_SUBS[(waveNumber - 1) % WAVE_SUBS.length];
+    waveSub.textContent = EVENT_SUBS[eventName] || WAVE_SUBS[(waveNumber - 1) % WAVE_SUBS.length];
     waveBanner.hidden = false;
     waveBanner.style.animation = "none";
     void waveBanner.offsetWidth;
@@ -1138,6 +1706,7 @@
   function setState(next) {
     game.state = next;
     screenEl.dataset.state = next;
+    document.body.dataset.state = next;
     canvas.tabIndex = next === STATES.PLAYING ? 0 : -1;
   }
 
@@ -1156,9 +1725,7 @@
   function pauseGame(shouldFocus = true) {
     if (game.state !== STATES.PLAYING || ship.dead) return;
     setState(STATES.PAUSED);
-    input.left = false;
-    input.right = false;
-    input.fire = false;
+    releaseInput();
     hideWaveBanner();
     setHudInteractive(false);
     pauseOverlay.hidden = false;
@@ -1195,14 +1762,16 @@
     canvas.focus({ preventScroll: true });
     showWaveBanner(1);
     Sound.wave();
-    announce("Wave 1. Move with the arrow keys. Hold space to fire.");
+    announce(
+      coarseQuery.matches
+        ? "Wave 1. Drag anywhere to steer. Firing is automatic."
+        : "Wave 1. Move with the arrow keys. Hold space to fire."
+    );
   }
 
   function endRun() {
     setState(STATES.GAMEOVER);
-    input.left = false;
-    input.right = false;
-    input.fire = false;
+    releaseInput();
     hideWaveBanner();
     game.newRecord = game.score > game.runStartHigh && game.score > 0;
     if (game.score > game.highScore) game.highScore = game.score;
@@ -1212,12 +1781,19 @@
     setHudInteractive(false);
     finalScore.textContent = padScore(game.score);
     finalHigh.textContent = padScore(game.highScore);
+    finalDestroyed.textContent = String(game.stats.destroyed);
+    finalCombo.textContent = String(game.stats.maxCombo);
+    finalPickups.textContent = String(game.stats.pickups);
+    finalTime.textContent = formatTime(game.stats.time);
+    finalRank.textContent = Core.rankForScore(game.score);
     recordBadge.hidden = !game.newRecord;
     gameoverOverlay.hidden = false;
     restartButton.focus({ preventScroll: true });
     Sound.gameOver();
     announce(
-      `Game over. Final score ${game.score}. ${game.newRecord ? "New record. " : ""}Press Enter to play again.`
+      `Game over. Final score ${game.score}. Rank ${Core.rankForScore(game.score)}. ${
+        game.newRecord ? "New record. " : ""
+      }Press Enter to play again.`
     );
   }
 
@@ -1236,20 +1812,34 @@
     game.shake = 0;
     game.flash = 0;
     game.time = 0;
+    game.combo = 0;
+    game.comboTimer = 0;
+    game.lastMult = 1;
+    game.killsSinceDrop = 0;
+    game.buffs.shield = 0;
+    game.buffs.spread = 0;
+    game.buffs.slow = 0;
+    game.stats.destroyed = 0;
+    game.stats.maxCombo = 0;
+    game.stats.pickups = 0;
+    game.stats.time = 0;
     ship.x = WIDTH / 2;
     ship.y = SHIP_Y;
     ship.vx = 0;
     ship.angle = 0;
     ship.dead = false;
-    input.left = false;
-    input.right = false;
-    input.fire = false;
+    ship.invuln = 0;
+    releaseInput();
     bullets.length = 0;
     asteroids.length = 0;
     particles.length = 0;
     shockwaves.length = 0;
     popups.length = 0;
+    drops.length = 0;
+    hunters.length = 0;
+    hunterShots.length = 0;
     recordBadge.hidden = true;
+    updateHudLive();
 
     const starts = [
       { x: WIDTH * 0.2, y: HEIGHT * 0.16, radius: rand(33, 44) },
@@ -1288,14 +1878,20 @@
   }
 
   function updateShip(dt) {
-    const direction = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-    const targetVelocity = direction * SHIP_SPEED;
-    const response = 1 - Math.exp(-dt * (direction ? 17 : 11));
+    let targetVelocity;
+    if (pointer.active) {
+      targetVelocity = clamp((pointer.targetX - ship.x) * 16, -SHIP_SPEED, SHIP_SPEED);
+    } else {
+      const direction = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      targetVelocity = direction * SHIP_SPEED;
+    }
+    const engaged = pointer.active || input.left || input.right;
+    const response = 1 - Math.exp(-dt * (engaged ? 17 : 11));
     ship.vx += (targetVelocity - ship.vx) * response;
     if (Math.abs(ship.vx) < 0.8) ship.vx = 0;
     ship.x += ship.vx * dt;
 
-    const margin = 31;
+    const margin = Core.SHIP_MARGIN;
     const maxX = WIDTH - margin;
     if (ship.x < margin) {
       ship.x = margin;
@@ -1312,7 +1908,17 @@
   function fireBullet() {
     const x = ship.x + Math.sin(ship.angle) * 30;
     const y = ship.y - Math.cos(ship.angle) * 36;
-    bullets.push({ x, y, prevY: y });
+    const offsets = game.buffs.spread > 0 ? SPREAD_OFFSETS : [0];
+    for (const offset of offsets) {
+      bullets.push({
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: Math.sin(offset) * BULLET_SPEED,
+        vy: -Math.cos(offset) * BULLET_SPEED,
+      });
+    }
     game.fireCooldown = FIRE_COOLDOWN;
     Sound.shoot();
 
@@ -1336,9 +1942,11 @@
   function updateBullets(dt) {
     for (let i = bullets.length - 1; i >= 0; i -= 1) {
       const bullet = bullets[i];
+      bullet.prevX = bullet.x;
       bullet.prevY = bullet.y;
-      bullet.y -= BULLET_SPEED * dt;
-      if (bullet.y < -24) bullets.splice(i, 1);
+      bullet.x += bullet.vx * dt;
+      bullet.y += bullet.vy * dt;
+      if (bullet.y < -24 || bullet.x < -24 || bullet.x > WIDTH + 24) bullets.splice(i, 1);
     }
   }
 
@@ -1364,51 +1972,107 @@
     }
   }
 
-  function segmentHitsCircle(x1, y1, x2, y2, cx, cy, radius) {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const lengthSq = dx * dx + dy * dy;
-    const t = lengthSq === 0 ? 0 : clamp(((cx - x1) * dx + (cy - y1) * dy) / lengthSq, 0, 1);
-    const px = x1 + dx * t;
-    const py = y1 + dy * t;
-    const ox = cx - px;
-    const oy = cy - py;
-    return ox * ox + oy * oy <= radius * radius;
-  }
-
   function resolveCollisions() {
     for (let i = bullets.length - 1; i >= 0; i -= 1) {
       const bullet = bullets[i];
+      let consumed = false;
       for (let j = asteroids.length - 1; j >= 0; j -= 1) {
         const asteroid = asteroids[j];
-        const hit = segmentHitsCircle(
-          bullet.x,
-          bullet.prevY,
-          bullet.x,
-          bullet.y,
-          asteroid.x,
-          asteroid.y,
-          asteroid.hitRadius + 2.5
-        );
-        if (!hit) continue;
+        if (
+          !Core.segmentHitsCircle(
+            bullet.prevX,
+            bullet.prevY,
+            bullet.x,
+            bullet.y,
+            asteroid.x,
+            asteroid.y,
+            asteroid.hitRadius + 2.5
+          )
+        ) {
+          continue;
+        }
         bullets.splice(i, 1);
         asteroids.splice(j, 1);
         destroyAsteroid(asteroid);
+        consumed = true;
+        break;
+      }
+      if (consumed) continue;
+      for (let j = hunters.length - 1; j >= 0; j -= 1) {
+        const hunter = hunters[j];
+        if (
+          !Core.segmentHitsCircle(
+            bullet.prevX,
+            bullet.prevY,
+            bullet.x,
+            bullet.y,
+            hunter.x,
+            hunter.y,
+            hunter.radius * 0.92
+          )
+        ) {
+          continue;
+        }
+        bullets.splice(i, 1);
+        damageHunter(j);
         break;
       }
     }
 
-    if (ship.dead) return;
+    if (ship.dead || ship.invuln > 0) return;
+
     for (let i = asteroids.length - 1; i >= 0; i -= 1) {
       const asteroid = asteroids[i];
       const dx = ship.x - asteroid.x;
       const dy = ship.y - asteroid.y - 3;
       const collisionRadius = asteroid.radius * 0.82 + SHIP_HIT_RADIUS;
-      if (dx * dx + dy * dy < collisionRadius * collisionRadius) {
-        asteroids.splice(i, 1);
-        killShip();
-        break;
+      if (dx * dx + dy * dy >= collisionRadius * collisionRadius) continue;
+      asteroids.splice(i, 1);
+      if (game.buffs.shield > 0) {
+        absorbWithShield(asteroid.x, asteroid.y);
+        return;
       }
+      killShip();
+      return;
+    }
+
+    for (let i = hunters.length - 1; i >= 0; i -= 1) {
+      const hunter = hunters[i];
+      const dx = ship.x - hunter.x;
+      const dy = ship.y - hunter.y;
+      const collisionRadius = hunter.radius + SHIP_HIT_RADIUS;
+      if (dx * dx + dy * dy >= collisionRadius * collisionRadius) continue;
+      hunters.splice(i, 1);
+      if (game.buffs.shield > 0) {
+        absorbWithShield(hunter.x, hunter.y);
+        return;
+      }
+      killShip();
+      return;
+    }
+
+    for (let i = hunterShots.length - 1; i >= 0; i -= 1) {
+      const shot = hunterShots[i];
+      if (
+        !Core.segmentHitsCircle(
+          shot.prevX,
+          shot.prevY,
+          shot.x,
+          shot.y,
+          ship.x,
+          ship.y,
+          10 + SHIP_HIT_RADIUS * 0.6
+        )
+      ) {
+        continue;
+      }
+      hunterShots.splice(i, 1);
+      if (game.buffs.shield > 0) {
+        absorbWithShield(shot.x, shot.y);
+        return;
+      }
+      killShip();
+      return;
     }
   }
 
@@ -1433,18 +2097,24 @@
     }
 
     game.fireCooldown -= dt;
+    updateBuffsAndTimers(dt);
     updateShip(dt);
-    if (input.fire) {
+    if (input.fire || input.pointerFire) {
       if (game.fireCooldown <= 0) fireBullet();
     } else {
       game.fireCooldown = Math.max(0, game.fireCooldown);
     }
 
     updateBullets(dt);
-    updateAsteroids(dt);
+    const worldScale = Core.worldTimeScale(game.buffs.slow > 0);
+    updateAsteroids(dt * worldScale);
+    updateSpawner(dt * worldScale);
+    updateHunters(dt);
+    updateHunterShots(dt);
+    updateDrops(dt);
     resolveCollisions();
-    if (!ship.dead) updateSpawner(dt);
     updateEffects(dt);
+    updateHudLive();
 
     if (ship.dead) {
       game.deathTimer -= dt;
@@ -1505,7 +2175,10 @@
       for (const asteroid of asteroids) {
         drawAsteroid(asteroid, 1);
       }
+      drawDrops();
+      drawHunters();
       drawBullets();
+      drawHunterShots();
       if (!ship.dead && (game.state === STATES.PLAYING || game.state === STATES.PAUSED)) {
         drawShip();
       }
@@ -1514,6 +2187,16 @@
     }
 
     ctx.restore();
+    if (game.state === STATES.PLAYING && game.buffs.slow > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = "screen";
+      const slowGlow = ctx.createRadialGradient(WIDTH / 2, HEIGHT / 2, 120, WIDTH / 2, HEIGHT / 2, 620);
+      slowGlow.addColorStop(0, "rgba(197, 139, 255, 0)");
+      slowGlow.addColorStop(1, "rgba(197, 139, 255, 0.16)");
+      ctx.fillStyle = slowGlow;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.restore();
+    }
     drawFlash();
   }
 
@@ -1521,10 +2204,49 @@
      Input
      ======================================================= */
 
+  function clearPointer() {
+    pointer.active = false;
+    pointer.id = null;
+    input.pointerFire = false;
+  }
+
   function releaseInput() {
     input.left = false;
     input.right = false;
     input.fire = false;
+    clearPointer();
+  }
+
+  function handlePointerDown(event) {
+    if (event.pointerType === "mouse") return;
+    if (game.state !== STATES.PLAYING || ship.dead || pointer.active) return;
+    if (!isGameSurface(event.target)) return;
+    pointer.active = true;
+    pointer.id = event.pointerId;
+    pointer.startX = event.clientX;
+    pointer.startShipX = ship.x;
+    pointer.targetX = ship.x;
+    input.pointerFire = true;
+    Sound.ensure();
+    try {
+      screenEl.setPointerCapture(event.pointerId);
+    } catch {
+      /* Capture is optional; pointerup still ends the drag. */
+    }
+    event.preventDefault();
+    canvas.focus({ preventScroll: true });
+  }
+
+  function handlePointerMove(event) {
+    if (!pointer.active || event.pointerId !== pointer.id) return;
+    const dxLogical = ((event.clientX - pointer.startX) / (view.cssScale || 1)) * TOUCH_GAIN;
+    pointer.targetX = Core.dragTargetX(pointer.startShipX, dxLogical, WIDTH, Core.SHIP_MARGIN);
+    event.preventDefault();
+  }
+
+  function handlePointerEnd(event) {
+    if (!pointer.active || event.pointerId !== pointer.id) return;
+    clearPointer();
   }
 
   function handleKeyDown(event) {
@@ -1638,6 +2360,20 @@
     canvas.addEventListener("pointerdown", () => {
       if (game.state === STATES.PLAYING) canvas.focus({ preventScroll: true });
     });
+
+    screenEl.addEventListener("pointerdown", handlePointerDown, { passive: false });
+    screenEl.addEventListener("pointermove", handlePointerMove, { passive: false });
+    screenEl.addEventListener("pointerup", handlePointerEnd);
+    screenEl.addEventListener("pointercancel", handlePointerEnd);
+    screenEl.addEventListener("lostpointercapture", handlePointerEnd);
+    screenEl.addEventListener("contextmenu", (event) => {
+      if (game.state === STATES.PLAYING) event.preventDefault();
+    });
+
+    if ("ResizeObserver" in window) {
+      const observer = new ResizeObserver(() => syncCanvas(false));
+      observer.observe(canvas);
+    }
 
     if (motionQuery.addEventListener) {
       motionQuery.addEventListener("change", (event) => {

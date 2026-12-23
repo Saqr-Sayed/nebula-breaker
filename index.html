@@ -2,15 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#020509">
-  <meta name="description" content="ASTEROID X — a one-hit neon vector arcade game. Move, fire, survive the belt.">
-  <title>ASTEROID X — Vector Arcade</title>
+  <meta name="description" content="NEBULA BREAKER — a one-hit neon vector arcade shooter. Split asteroids, chain combos, grab power-ups, and survive the belt.">
+  <title>NEBULA BREAKER — Vector Arcade</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23020509'/%3E%3Cpath d='M16 3l3.7 8.3L28 9.7l-5.4 7.1L28 24l-8.4-1.7L16 31l-3.6-8.7L4 24l5.3-7.2L4 9.7l8.4 2.6z' fill='%2352f7ff'/%3E%3Ccircle cx='16' cy='17' r='3.5' fill='%23ff2d8d'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <script src="game-core.js" defer></script>
   <script src="game.js" defer></script>
 </head>
 <body>
@@ -38,20 +39,20 @@
     <div class="page-vignette"></div>
   </div>
 
-  <p class="page-mark page-mark--top" aria-hidden="true"><span class="page-mark-dot"></span>ODN / SECTOR 07</p>
-  <p class="page-mark page-mark--bottom" aria-hidden="true">VECTOR SYSTEM AX—84 <span class="page-mark-slash">//</span> NO QUARTERS REQUIRED</p>
+  <p class="page-mark page-mark--top" aria-hidden="true"><span class="page-mark-dot"></span>NBL / SECTOR 09</p>
+  <p class="page-mark page-mark--bottom" aria-hidden="true">VECTOR SYSTEM NB—84 <span class="page-mark-slash">//</span> BREAK THE BELT</p>
 
   <main class="cabinet-shell">
-    <section class="cabinet" aria-label="Asteroid X arcade cabinet">
+    <section class="cabinet" aria-label="Nebula Breaker arcade cabinet">
       <header class="marquee">
         <div class="marquee-meta marquee-meta--left">
           <span class="meta-label">MODEL</span>
-          <strong class="meta-value">AX—84</strong>
+          <strong class="meta-value">NB—84</strong>
         </div>
 
         <div class="marquee-center">
           <span class="marquee-overline"><i></i>VECTOR ARCADE SYSTEM<i></i></span>
-          <h1 class="marquee-logo" aria-label="Asteroid X"><span>ASTEROID</span><span class="logo-x">X</span></h1>
+          <h1 class="marquee-logo" aria-label="Nebula Breaker"><span>NEBULA</span><span class="logo-x">BREAKER</span></h1>
         </div>
 
         <div class="marquee-meta marquee-meta--right">
@@ -78,14 +79,16 @@
 
           <div class="screen" id="screen">
             <canvas id="game-canvas" width="960" height="640" tabindex="0" role="application"
-              aria-label="Asteroid X game screen"
+              aria-label="Nebula Breaker game screen"
               aria-describedby="game-instructions">
-              Your browser does not support the Canvas element required to play Asteroid X.
+              Your browser does not support the Canvas element required to play Nebula Breaker.
             </canvas>
 
             <p id="game-instructions" class="sr-only">
-              Move the rocket with the left and right arrow keys. Hold space to fire.
-              Press P or Escape to pause, and M to mute sound. One collision ends the run.
+              Move the rocket with the left and right arrow keys, or drag anywhere on the screen.
+              Hold space to fire; on touch screens firing is automatic. Split large asteroids,
+              chain kills for a combo multiplier, and grab power-ups. Press P or Escape to pause,
+              and M to mute sound. One collision ends the run unless a shield is active.
             </p>
 
             <div class="hud" id="hud" hidden>
@@ -114,6 +117,19 @@
                   </button>
                 </div>
               </div>
+
+              <div class="hud-fx">
+                <div class="combo-chip" id="combo-chip" hidden>
+                  <span class="combo-value" id="combo-value">&times;2</span>
+                  <span class="combo-label">COMBO</span>
+                  <span class="combo-bar" aria-hidden="true"><i id="combo-fill"></i></span>
+                </div>
+                <div class="buff-bar" id="buff-bar">
+                  <span class="buff-chip buff-chip--shield" data-buff="shield" hidden><b>SHIELD</b><span data-buff-time>12.0</span></span>
+                  <span class="buff-chip buff-chip--spread" data-buff="spread" hidden><b>SPREAD</b><span data-buff-time>8.0</span></span>
+                  <span class="buff-chip buff-chip--slow" data-buff="slow" hidden><b>SLOW</b><span data-buff-time>5.0</span></span>
+                </div>
+              </div>
             </div>
 
             <div class="wave-banner" id="wave-banner" hidden aria-hidden="true">
@@ -122,19 +138,22 @@
               <span class="wave-banner-sub" data-wave-sub>THREAT DENSITY RISING</span>
             </div>
 
+            <div class="achievement-toast" id="achievement-toast" hidden aria-hidden="true"></div>
+            <p class="touch-hint" aria-hidden="true">DRAG ANYWHERE TO STEER · AUTO-FIRE</p>
+
             <section class="overlay menu-overlay" id="menu-overlay" aria-labelledby="menu-title">
               <div class="menu-panel">
-                <p class="menu-eyebrow"><span></span>AX—84 FLIGHT PROGRAM<span></span></p>
+                <p class="menu-eyebrow"><span></span>NB—84 FLIGHT PROGRAM<span></span></p>
 
-                <h2 class="arcade-title" id="menu-title" data-text="ASTEROID X"><span>ASTEROID</span> <em>X</em></h2>
-                <p class="menu-tagline">One hit. Hold the line.</p>
+                <h2 class="arcade-title arcade-title--menu" id="menu-title" data-text="NEBULA&#10;BREAKER"><span>NEBULA</span><em>BREAKER</em></h2>
+                <p class="menu-tagline">Break the belt. Chase the combo.</p>
 
                 <p class="menu-best">
                   <span class="best-label">HIGH SCORE</span>
                   <strong class="best-value" id="menu-high">000000</strong>
                 </p>
 
-                <ul class="control-legend" aria-label="Game controls">
+                <ul class="control-legend control-legend--keys" aria-label="Keyboard controls">
                   <li class="control-item">
                     <span class="control-keys"><kbd>←</kbd><kbd>→</kbd></span>
                     <span class="control-copy">MOVE</span>
@@ -149,11 +168,28 @@
                   </li>
                 </ul>
 
+                <ul class="control-legend control-legend--touch" aria-label="Touch controls">
+                  <li class="control-item">
+                    <span class="control-keys"><kbd class="key-wide">DRAG</kbd></span>
+                    <span class="control-copy">STEER</span>
+                  </li>
+                  <li class="control-item">
+                    <span class="control-keys"><kbd class="key-wide">AUTO</kbd></span>
+                    <span class="control-copy">FIRE</span>
+                  </li>
+                  <li class="control-item">
+                    <span class="control-keys"><kbd class="key-wide">HUD</kbd></span>
+                    <span class="control-copy">PAUSE</span>
+                  </li>
+                </ul>
+
                 <button class="primary-btn start-btn" id="start-btn" type="button">
                   <span class="btn-notch" aria-hidden="true"></span>
                   <span class="btn-label">START</span>
                   <span class="btn-chevron" aria-hidden="true"></span>
                 </button>
+
+                <p class="rotate-hint">ROTATE FOR WIDESCREEN</p>
 
                 <div class="menu-utils">
                   <span class="press-hint">PRESS <kbd>ENTER</kbd> / <kbd>SPACE</kbd></span>
@@ -202,6 +238,30 @@
                   </div>
                 </div>
 
+                <p class="rank-badge" id="rank-badge">
+                  <span class="rank-label">RANK</span>
+                  <strong class="rank-value" id="final-rank">CADET</strong>
+                </p>
+
+                <dl class="stats-grid" aria-label="Run statistics">
+                  <div class="stat">
+                    <dt class="stat-label">DESTROYED</dt>
+                    <dd class="stat-value" id="final-destroyed">0</dd>
+                  </div>
+                  <div class="stat">
+                    <dt class="stat-label">BEST COMBO</dt>
+                    <dd class="stat-value" id="final-combo">0</dd>
+                  </div>
+                  <div class="stat">
+                    <dt class="stat-label">POWER-UPS</dt>
+                    <dd class="stat-value" id="final-pickups">0</dd>
+                  </div>
+                  <div class="stat">
+                    <dt class="stat-label">TIME</dt>
+                    <dd class="stat-value" id="final-time">0:00</dd>
+                  </div>
+                </dl>
+
                 <p class="record-badge" id="record-badge" hidden>NEW RECORD // LOGGED</p>
 
                 <button class="primary-btn" id="restart-btn" type="button">
@@ -243,7 +303,7 @@
       </footer>
     </section>
 
-    <p class="under-cabinet" aria-hidden="true"><span>ASTEROID X</span><span class="under-rule"></span><span>ONE SHIP · NO QUARTERS</span></p>
+    <p class="under-cabinet" aria-hidden="true"><span>NEBULA BREAKER</span><span class="under-rule"></span><span>BREAK THE BELT · CHASE THE COMBO</span></p>
   </main>
 
   <div class="sr-only" id="sr-live" aria-live="polite" aria-atomic="true"></div>
